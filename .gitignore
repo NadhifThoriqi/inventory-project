@@ -13,4 +13,4 @@ venv/
 !pages.md
 !CHANGELOG.md
 *.zip
-debug_errors.py
+debug_*.py
