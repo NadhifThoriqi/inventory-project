@@ -11,3 +11,4 @@ venv/
 *.md
 !README.md
 !pages.md
+!CHANGELOG.md
