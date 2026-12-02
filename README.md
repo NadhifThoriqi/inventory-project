@@ -5,6 +5,11 @@ Backend REST API dibuat dengan **FastAPI**, data disimpan di **PostgreSQL** lewa
 (async), dan login memakai **JWT** yang disimpan di cookie HttpOnly. Halaman depannya (login,
 profil, dan halaman error) disajikan langsung oleh FastAPI memakai Jinja2.
 
+## Dokumentasi & Pembaruan
+* [Panduan Halaman & Tampilan Aplikasi](docs/pages.md)
+* [Catatan Rilis (Changelog)](CHANGELOG.md)
+
+
 ## Fitur
 
 | Bagian | Keterangan |
