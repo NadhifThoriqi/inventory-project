@@ -12,3 +12,5 @@ venv/
 !README.md
 !pages.md
 !CHANGELOG.md
+*.zip
+debug_errors.py
