@@ -5,59 +5,61 @@ Deskripsi:
     Skema Pydantic untuk data barang: bentuk body request dan respons API.
 """
 
-from pydantic import BaseModel, ConfigDict, Field
+from typing import Annotated, Self
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+
+INT4_MAX = 2_147_483_647   # batas kolom INTEGER PostgreSQL
+
+Sku = Annotated[str, StringConstraints(strip_whitespace=True, to_upper=True, min_length=1, max_length=100)]
+NamaBarang = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
+Keterangan = Annotated[str, StringConstraints(strip_whitespace=True, max_length=255)]
+
 
 class ItemBase(BaseModel):
-    """
-    Module:
-        schemas/item.py
-    Deskripsi:
-        Skema Pydantic untuk data barang: bentuk body request dan respons API.
-    """
+    """Field yang boleh dikirim klien saat membuat barang (sudah dibatasi panjang/rentangnya)."""
 
-    sku: str
-    name: str
-    min_stock: int = Field(default=0, ge=0)
-    description: str | None = None
+    sku: Sku
+    name: NamaBarang
+    min_stock: int = Field(default=0, ge=0, le=INT4_MAX)
+    description: Keterangan | None = None
+
 
 class ItemCreate(ItemBase):
-    """Body request tambah barang. Sama dengan ItemBase; `id` dibuat database."""
+    """Body request tambah barang. `id` dan `stock` tidak bisa diisi klien."""
 
-class ItemRead(ItemBase):
-    """
-    Respons data barang.
 
-    Attributes:
-        id (int): ID barang yang dibuat database.
-    """
-    stock: int
+class ItemRead(BaseModel):
+    """Respons data barang. Sengaja TANPA batasan input agar data lama tetap bisa dibaca."""
+
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
+    sku: str
+    name: str
+    stock: int
+    min_stock: int
+    description: str | None = None
+
 
 class ItemSearch(BaseModel):
-    """
-    Body request pencarian barang.
-
-    Attributes:
-        search (str): Kata kunci (wajib, minimal 1 karakter setelah spasi di tepi dibuang).
-            Dicocokkan ke nama atau SKU tanpa peduli huruf besar/kecil.
-    """
+    """Body request pencarian barang (nama atau SKU, tanpa peduli huruf besar/kecil)."""
 
     model_config = ConfigDict(str_strip_whitespace=True)
-    search: str = Field(min_length=1)
+    search: str = Field(min_length=1, max_length=100)
+
 
 class ItemUpdate(BaseModel):
-    """
-    Body request ubah barang. Semua field opsional; hanya yang dikirim yang diubah.
+    """Body ubah barang. Hanya field yang dikirim yang diubah; null hanya boleh untuk description."""
 
-    Attributes:
-        sku (str | None): Kode barang baru.
-        name (str | None): Nama baru.
-        stock (int | None): Stok baru.
-        min_stock (int | None): Batas stok minimum baru.
-        description (str | None): Keterangan baru.
-    """
+    sku: Sku | None = None
+    name: NamaBarang | None = None
+    min_stock: int | None = Field(default=None, ge=0, le=INT4_MAX)
+    description: Keterangan | None = None
 
-    sku: str | None = None
-    name: str | None = None
-    min_stock: int | None = Field(default=None, ge=0)
-    description: str | None = None
+    @model_validator(mode="after")
+    def _tolak_null_eksplisit(self) -> Self:
+        for nama in ("sku", "name", "min_stock"):
+            if nama in self.model_fields_set and getattr(self, nama) is None:
+                raise ValueError(f"'{nama}' tidak boleh null")
+        return self

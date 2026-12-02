@@ -1,9 +1,13 @@
-debug_errors.py
 .env
-venv
-**/__pycache__/
-.vscode
+*.db
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.idea/
+.vscode/
 
-*.zip
-STATUS-PROGRES.md
-docstring_panduan.md
+*.md
+!README.md
+!pages.md

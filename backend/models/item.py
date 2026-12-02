@@ -6,6 +6,7 @@ Deskripsi:
 """
 
 from typing import Any, TYPE_CHECKING
+from sqlalchemy import CheckConstraint
 from sqlmodel import Field, SQLModel, Relationship
 
 if TYPE_CHECKING:
@@ -27,13 +28,17 @@ class Item(SQLModel, table=True):
         transaksi_list (list[Transaction]): Relasi ke riwayat transaksi barang ini.
     """
 
-    __tablename__: Any = "item"
+    __tablename__: Any = "item"  # type: ignore[misc]
+    __table_args__: Any = (
+        CheckConstraint("stock >= 0", name="ck_item_stock_nonneg"),
+        CheckConstraint("min_stock >= 0", name="ck_item_min_stock_nonneg"),
+    )
 
     id: int | None = Field(default=None, primary_key=True)
     sku: str = Field(max_length=100, index=True, unique=True)
     name: str = Field(max_length=255, index=True)
     stock: int = Field(default=0)
     min_stock: int = Field(default=0)
-    description: str | None = None
+    description: str | None = Field(max_length=255, default=None)
 
     transaksi_list: list["Transaction"] = Relationship(back_populates="item")

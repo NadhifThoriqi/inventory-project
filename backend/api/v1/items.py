@@ -16,11 +16,14 @@ Endpoints (prefix /thorix-api/v1/items):
 
 from typing import Sequence
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...db.sessions import get_session
-from ...core.security import get_current_user
+from ...core.security import get_access_user
+from ...core.limiter import (limit, LIMIT_WRITE,
+                             LIMIT_READ)
+from ...core.enums import Role
 from ...models.auth import Auth
 from ...models.item import Item
 from ...schemas.item import ItemCreate, ItemUpdate, ItemRead, ItemSearch
@@ -34,17 +37,20 @@ from ...services.items import (
     read_low_stock as rls
 )
 
+
 router = APIRouter(
     prefix="/items",
     tags=["Items"],
 )
 
 @router.get("/", response_model=Sequence[ItemRead])
+@limit(LIMIT_READ)
 async def read_items(
-    limit: int = Query(10, ge=1, le=100),
+    request: Request,
+    max_items: int = Query(10, ge=1, le=100, alias="limit"),
     page: int = Query(1, ge=1),
     session: AsyncSession = Depends(get_session),
-    user: Auth = Depends(get_current_user())
+    user: Auth = Depends(get_access_user())
 ) -> Sequence[Item]:
     """
     Mengambil daftar barang dengan paginasi.
@@ -56,16 +62,18 @@ async def read_items(
     Returns:
         Sequence[ItemRead]: Barang pada halaman tersebut (kosong jika halaman melewati data).
     """
-    items: Sequence[Item] = await ri(session=session, get_limit=limit, get_page=page)
+    items: Sequence[Item] = await ri(session=session, get_limit=max_items, get_page=page)
     
     return items
 
 
 @router.post("/", response_model=ItemRead)
+@limit(LIMIT_WRITE)
 async def create_item(
+    request: Request,
     item: ItemCreate,
     session: AsyncSession = Depends(get_session),
-    user: Auth = Depends(get_current_user())
+    user: Auth = Depends(get_access_user(allowed_roles=[Role.ADMIN]))
 ) -> Item:
     """
     Membuat item baru dan menyimpannya ke database.
@@ -84,11 +92,13 @@ async def create_item(
 
 
 @router.put("/update/{item_id}", response_model=ItemRead)
+@limit(LIMIT_WRITE)
 async def update_item(
+    request: Request,
     item_id: int,
     item: ItemUpdate,
     session: AsyncSession = Depends(get_session),
-    user: Auth = Depends(get_current_user())
+    user: Auth = Depends(get_access_user(allowed_roles=[Role.ADMIN]))
 ) -> Item:
     """
     Memperbarui item yang sudah ada di database.
@@ -109,10 +119,12 @@ async def update_item(
 
 
 @router.delete("/delete/{item_id}", response_model=dict[str, str])
+@limit(LIMIT_WRITE)
 async def delete_item(
+    request: Request,
     item_id: int,
     session: AsyncSession = Depends(get_session),
-    user: Auth = Depends(get_current_user())
+    user: Auth = Depends(get_access_user(allowed_roles=[Role.ADMIN]))
 ) -> dict[str, str]:
     """
     Menghapus item dari database.
@@ -129,10 +141,12 @@ async def delete_item(
 
 
 @router.get("/detail/{item_id}", response_model=ItemRead)
+@limit(LIMIT_READ)
 async def read_item(
+    request: Request,
     item_id: int,
     session: AsyncSession = Depends(get_session),
-    user: Auth = Depends(get_current_user())
+    user: Auth = Depends(get_access_user())
 ) -> Item:
     """
     Mengambil detail item berdasarkan ID dari database.
@@ -151,10 +165,12 @@ async def read_item(
 
 
 @router.post("/search/", response_model=Sequence[ItemRead])
+@limit(LIMIT_READ)
 async def search_items(
+    request: Request,
     search: ItemSearch,
     session: AsyncSession = Depends(get_session),
-    user: Auth = Depends(get_current_user())
+    user: Auth = Depends(get_access_user())
 ) -> Sequence[Item]:
     """
     Mencari item berdasarkan search di database.
@@ -172,12 +188,15 @@ async def search_items(
 
     return search_results
 
+
 @router.get("/low-stock", response_model=Sequence[ItemRead])
+@limit(LIMIT_READ)
 async def read_low_stock(
-    limit: int = Query(10, ge=1, le=100),
+    request: Request,
+    max_items: int = Query(10, ge=1, le=100, alias="limit"),
     page: int = Query(1, ge=1),
     session: AsyncSession = Depends(get_session),
-    user: Auth = Depends(get_current_user())
+    user: Auth = Depends(get_access_user())
 ) -> Sequence[Item]:
     """
     Menampilkan barang yang stoknya sudah mencapai atau di bawah batas minimum.
@@ -189,4 +208,4 @@ async def read_low_stock(
     Returns:
         Sequence[ItemRead]: Barang yang perlu diisi ulang, yang paling kekurangan lebih dulu.
     """
-    return await rls(session=session, get_limit=limit, get_page=page)
+    return await rls(session=session, get_limit=max_items, get_page=page)

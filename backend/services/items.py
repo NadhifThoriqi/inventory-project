@@ -9,11 +9,16 @@ Deskripsi:
 from typing import Sequence
 
 from fastapi import HTTPException
-from sqlmodel import select, col
+from sqlalchemy.exc import IntegrityError
+from sqlmodel import select, col, func
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ..models.auth import Auth
 from ..models.item import Item
+from ..models.transaction import Transaction
+from ..core.errors import ConflictError
+from ..db.utils import flush_db
+from ..models.auth import Auth
+from .audit import catat
 from ..schemas.item import ItemCreate, ItemUpdate, ItemSearch
 from ..db.utils import save_db, show_db
 
@@ -65,7 +70,7 @@ async def read_items(
 
     # Contoh data item, seharusnya diambil dari database
     # items =(await session.exec(select(Item))).all()
-    items = await show_db(session, select(Item), get_limit=get_limit, page=get_page)
+    items = await show_db(session, select(Item).order_by(col(Item.id)), get_limit=get_limit, page=get_page)
 
     return items
 
@@ -96,7 +101,7 @@ async def read_item(
 async def create_item(
     item: ItemCreate,
     session: AsyncSession,
-    user: Auth
+    actor: Auth
 ) -> Item:
     """
     Membuat item baru di database.
@@ -109,8 +114,6 @@ async def create_item(
     Returns:
         Item: Item yang telah dibuat.
     """
-    if user.role != "admin":
-        raise HTTPException(status_code=403, detail="Hanya admin yang dapat membuat item baru")
     # Cek apakah SKU sudah terdaftar
     existing_sku = (await session.exec(select(Item).where(Item.sku == item.sku))).first()
     if existing_sku:
@@ -123,7 +126,10 @@ async def create_item(
         description=item.description
     )
 
-    await save_db(session, new_item)
+    await flush_db(session, new_item, conflict_detail="SKU sudah terdaftar")   # id terisi
+    catat(session, actor.id, "item.create", "item", new_item.id,
+          {"sku": new_item.sku, "name": new_item.name, "min_stock": new_item.min_stock})
+    await save_db(session, new_item, conflict_detail="SKU sudah terdaftar")
 
     return new_item
 
@@ -132,7 +138,7 @@ async def update_item(
     item_id: int,
     item: ItemUpdate,
     session: AsyncSession,
-    user: Auth
+    actor: Auth
 ) -> Item:
     """
     Memperbarui item yang sudah ada di database.
@@ -145,33 +151,28 @@ async def update_item(
     Returns:
         Item: Item yang telah diperbarui.
     """
-    if user.role != "admin":
-        raise HTTPException(status_code=403, detail="Hanya admin yang dapat memperbarui item")
-    
-    existing_item: Item | None = await session.get(Item, item_id)
 
-    existing_sku = (await session.exec(
-        select(
-            Item
-        ).where(
-            Item.sku == item.sku,
-            Item.id != item_id
-        )
-    )).first()
-    
-    if existing_sku:
-        raise HTTPException(status_code=404, detail="SKU sudah terdaftar")
+    existing_item: Item | None = await session.get(Item, item_id)
 
     if not existing_item:
         raise HTTPException(status_code=404, detail="Item tidak ditemukan")
 
+    if item.sku:
+        dipakai = (await session.exec(
+            select(Item).where(Item.sku == item.sku, Item.id != item_id)
+        )).first()
+        if dipakai:
+            raise HTTPException(status_code=400, detail="SKU sudah terdaftar")
+    
     # 1. Ekstrak data yang dikirim dalam request, abaikan field yang tidak diisi (unset)
     item_data = item.model_dump(exclude_unset=True)
+    sebelum = {k: getattr(existing_item, k) for k in item_data}
     
     # 2. Update model database secara otomatis dengan data baru
     existing_item.sqlmodel_update(item_data)
 
-    await save_db(session, existing_item)
+    catat(session, actor.id, "item.update", "item", item_id, {"sebelum": sebelum, "sesudah": item_data})
+    await save_db(session, existing_item, conflict_detail="SKU sudah terdaftar")
 
     return existing_item
 
@@ -191,8 +192,15 @@ async def search_items(
         Sequence[Item]: Barang yang nama atau SKU-nya mengandung kata kunci.
     """
     # Agar pengguna tetap bisa menemukan barang meskipun mengetik huruf kecil/besar,
-    statement = select(Item).where(
-        col(Item.name).icontains(query.search) | col(Item.sku).icontains(query.search)
+    # autoescape=True: '%' dan '_' dicari apa adanya, bukan wildcard. Hasil dibatasi 100 baris.
+    statement = (
+        select(Item)
+        .where(
+            col(Item.name).icontains(query.search, autoescape=True)
+            | col(Item.sku).icontains(query.search, autoescape=True)
+        )
+        .order_by(col(Item.name), col(Item.id))
+        .limit(100)
     )
     
     # Eksekusi dan langsung kembalikan hasilnya dalam satu baris
@@ -202,7 +210,7 @@ async def search_items(
 async def delete_item(
     item_id: int,
     session: AsyncSession,
-    user: Auth
+    actor: Auth
 ) -> dict[str, str]:
     """
     Menghapus item dari database.
@@ -214,16 +222,30 @@ async def delete_item(
     Returns:
         dict: Pesan konfirmasi bahwa item telah dihapus.
     """
-    if user.role != "admin":
-        raise HTTPException(status_code=403, detail="Hanya admin yang dapat menghapus item")
-
+    
     existing_item: Item | None = await session.get(Item, item_id)
 
     if not existing_item:
         raise HTTPException(status_code=404, detail="Item tidak ditemukan")
 
-    await session.delete(existing_item)
-    await session.commit()
+    jumlah_transaksi = (await session.exec(
+        select(func.count()).select_from(Transaction).where(col(Transaction.item_id) == item_id)
+    )).one()
+    if jumlah_transaksi:
+        raise HTTPException(
+            status_code=409,
+            detail=(f"Barang '{existing_item.name}' punya {jumlah_transaksi} riwayat transaksi, "
+                    "jadi tidak bisa dihapus. Riwayat stok harus tetap utuh."),
+        )
 
-    return {"message": f"Item dengan ID {existing_item.name} telah dihapus."}
+    nama = existing_item.name
+    catat(session, actor.id, "item.delete", "item", item_id, {"sku": existing_item.sku, "name": nama})
+    try:
+        await session.delete(existing_item)
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise ConflictError("Barang masih dipakai data lain, tidak bisa dihapus.") from exc
+
+    return {"message": f"Barang '{nama}' telah dihapus."}
 

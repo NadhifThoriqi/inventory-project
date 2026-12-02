@@ -7,6 +7,7 @@ Deskripsi:
 """
 
 from enum import StrEnum
+from typing import Literal
 
 
 class Role(StrEnum):
@@ -29,13 +30,13 @@ class Status(StrEnum):
 
     Values:
         AKTIF: Masih bekerja; akun boleh dipakai (bawaan).
-        Resign: Berhenti atas keinginan sendiri.
+        RESIGN: Berhenti atas keinginan sendiri.
         PHK: Diberhentikan oleh perusahaan.
         PENSIUN: Berhenti karena memasuki masa pensiun.
     """
 
     AKTIF = "aktif"
-    Resign = "resign"                       # Tindakan atau keputusan pribadi untuk berhenti bekerja dari suatu perusahaan.
+    RESIGN = "resign"                       # Tindakan atau keputusan pribadi untuk berhenti bekerja dari suatu perusahaan.
     PHK = "phk"                             # Pemberhentian yang dilakukan oleh pihak perusahaan, bukan atas keinginan karyawan sendiri.
     PENSIUN = "pensiun"                     # Berhenti bekerja karena sudah memasuki usia lanjut atau masa akhir pengabdian.
 
@@ -51,3 +52,5 @@ class TypeMutasi(StrEnum):
 
     IN = "in"
     OUT = "out"
+
+FilterAkun = Literal["unverified", "all"] | Status

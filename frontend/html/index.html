@@ -270,7 +270,7 @@
         main {
             max-width: 760px;
             margin: 0 auto;
-            padding: 16px
+            padding: 16px 16px 104px
         }
 
         .tools {
@@ -375,6 +375,14 @@
             text-align: center;
             padding: 32px 8px;
             color: var(--mut)
+        }
+
+        #who {
+            min-width: 0;
+            max-width: 36vw;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap
         }
 
         .fab {
@@ -539,7 +547,31 @@
             </section>
             <section id="v-trx" hidden>
                 <h2 style="margin-bottom:12px">Riwayat transaksi</h2>
+                <details class="card" style="margin-bottom:12px">
+                    <summary style="cursor:pointer;font-weight:700;min-height:28px">🔎 Cari transaksi</summary>
+                    <form id="f-tf">
+                        <div class="two">
+                            <div><label for="tf-n">Nama barang</label><input id="tf-n" name="name"></div>
+                            <div><label for="tf-s">SKU</label><input id="tf-s" name="sku"></div>
+                        </div>
+                        <label for="tf-t">Jenis</label><select id="tf-t" name="type">
+                            <option value="">Semua</option>
+                            <option value="in">Masuk</option>
+                            <option value="out">Keluar</option>
+                        </select>
+                        <div class="two">
+                            <div><label for="tf-a">Dari tanggal</label><input id="tf-a" name="start_date" type="date">
+                            </div>
+                            <div><label for="tf-b">Sampai tanggal</label><input id="tf-b" name="end_date" type="date">
+                            </div>
+                        </div>
+                        <div class="btns"><button type="button" class="btn o" id="tf-x">Reset</button><button
+                                class="btn">Cari</button></div>
+                    </form>
+                </details>
                 <div class="list" id="l-trx"></div>
+                <div class="pg" id="tpg" hidden><button class="btn o s" id="t-prev">‹ Sebelumnya</button><span
+                        class="mut" id="t-pn"></span><button class="btn o s" id="t-next">Berikutnya ›</button></div>
                 <button class="btn fab" id="add-trx">+ Transaksi</button>
             </section>
             <section id="v-adm" hidden>
@@ -567,9 +599,7 @@
             <h2 id="d-it"></h2>
             <label for="a-s">SKU</label><input id="a-s" name="sku" required>
             <label for="a-n">Nama</label><input id="a-n" name="name" required>
-            <div class="two">
-                <div><label for="a-st">Stok awal</label><input id="a-st" name="stock" type="number" inputmode="numeric"
-                        min="0" value="0"></div>
+            <div>
                 <div><label for="a-m">Stok minimum</label><input id="a-m" name="min_stock" type="number"
                         inputmode="numeric" min="0" value="0"></div>
             </div>
@@ -601,6 +631,8 @@
 
     <script>
         const API = location.pathname.startsWith('/thorix') ? '/thorix/thorix-api/v1' : '/thorix-api/v1';
+        // Jumlah-per-halaman dikirim dengan dua nama (limit dan max); parameter yang tidak dikenal diabaikan backend,
+        // sehingga cocok dengan backend yang memakai salah satunya (api/v1/items.py, api/v1/transactions.py).
         const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
         const S = { user: null, page: 1, limit: 10, q: '', low: false, rows: [], names: {} };
         const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -612,12 +644,20 @@
             if (l) return l.map(e => String(e.msg).replace(/^Value error, /, '')).join('; ');
             return typeof d?.detail === 'string' ? d.detail : fb;
         }
-        async function api(method, path, body) {
+        let refreshing = null;   // satu pembaruan token pada satu waktu
+        const NO_REFRESH = ['/auth/sign-in', '/auth/sign-up', '/auth/sign-out', '/auth/refresh_token'];
+        function refreshToken() {
+            refreshing = refreshing || fetch(API + '/auth/refresh_token', { method: 'POST', credentials: 'include', headers: { Accept: 'application/json' } })
+                .then(r => r.ok).catch(() => false).finally(() => { refreshing = null; });
+            return refreshing;
+        }
+        async function api(method, path, body, retried = false, extra = {}) {
             let r;
-            try { r = await fetch(API + path, { method, credentials: 'include', headers: { Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined }); }
+            try { r = await fetch(API + path, { method, credentials: 'include', headers: { Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}), ...extra }, body: body ? JSON.stringify(body) : undefined }); }
             catch { throw new Error('Tidak bisa terhubung ke server.'); }
             const d = await r.json().catch(() => null);
-            if (!r.ok) { if (r.status === 401 && S.user && path !== '/auth/sign-out') { S.user = null; showAuth(); } throw new Error(errText(d, `Terjadi kesalahan (${r.status}).`)); }
+            if (r.status === 401 && !retried && !NO_REFRESH.includes(path) && await refreshToken()) return api(method, path, body, true, extra);
+            if (!r.ok) { if (r.status === 429) throw new Error(d?.detail || 'Terlalu banyak permintaan. Tunggu sekitar 1 menit, lalu coba lagi.'); if (r.status === 401 && S.user && path !== '/auth/sign-out') { S.user = null; showAuth(); } throw Object.assign(new Error(errText(d, `Terjadi kesalahan (${r.status}).`)), { status: r.status }); }
             return d;
         }
         function form(sel, fn) { $(sel).addEventListener('submit', async e => { e.preventDefault(); const f = e.target, bs = f.querySelectorAll('button'); bs.forEach(b => b.disabled = true); try { await fn(Object.fromEntries(new FormData(f)), f); } catch (x) { toast(x.message, true); } bs.forEach(b => b.disabled = false); }); }
@@ -651,7 +691,7 @@
         /* barang */
         async function loadItems() {
             try {
-                const p = `?limit=${S.limit}&page=${S.page}`;
+                const p = `?limit=${S.limit}&max=${S.limit}&page=${S.page}`;
                 const rows = S.low ? await api('GET', '/items/low-stock' + p) : S.q ? await api('POST', '/items/search/', { search: S.q }) : await api('GET', '/items/' + p);
                 S.rows = rows; rows.forEach(r => S.names[r.id] = r.name);
                 $('#l-items').innerHTML = rows.map(r => `<article class="card it"><div class="top"><div><b>${esc(r.name)}</b><div class="mut">${esc(r.sku)}${r.description ? ' · ' + esc(r.description) : ''}</div></div>
@@ -662,56 +702,69 @@
                 $('#prev').disabled = S.page <= 1; $('#next').disabled = rows.length < S.limit; loadLow();
             } catch (e) { toast(e.message, true); }
         }
-        async function loadLow() { try { const r = await api('GET', '/items/low-stock?limit=100&page=1'); $('#low-n').textContent = r.length ? `(${r.length}${r.length === 100 ? '+' : ''})` : ''; } catch { } }
+        async function loadLow() { try { const r = await api('GET', `/items/low-stock?limit=100&max=100&page=1`); $('#low-n').textContent = r.length ? `(${r.length}${r.length === 100 ? '+' : ''})` : ''; } catch { } }
         let qt; $('#q').oninput = e => { clearTimeout(qt); qt = setTimeout(() => { S.q = e.target.value.trim(); S.low = false; $('#low').setAttribute('aria-pressed', false); S.page = 1; loadItems(); }, 350); };
         $('#low').onclick = () => { S.low = !S.low; S.q = ''; $('#q').value = ''; $('#low').setAttribute('aria-pressed', S.low); S.page = 1; loadItems(); };
         $('#prev').onclick = () => { S.page--; loadItems(); }; $('#next').onclick = () => { S.page++; loadItems(); };
         let editId = null;
-        $('#add').onclick = () => { editId = null; $('#f-item').reset(); $('#d-it').textContent = 'Tambah barang'; $('#a-st').disabled = false; $('#d-item').showModal(); };
+        $('#add').onclick = () => { editId = null; $('#f-item').reset(); $('#d-it').textContent = 'Tambah barang'; $('#d-item').showModal(); };
         $('#l-items').onclick = async e => {
             const b = e.target.closest('button'); if (!b) return;
             const id = b.dataset.t || b.dataset.e || b.dataset.d, r = S.rows.find(x => x.id == id);
             if (b.dataset.t) openTrx(r.id);
-            if (b.dataset.e) { editId = r.id; const f = $('#f-item');['sku', 'name', 'stock', 'min_stock', 'description'].forEach(k => f.elements[k].value = r[k] ?? ''); $('#a-st').disabled = true; $('#d-it').textContent = 'Ubah barang'; $('#d-item').showModal(); }
+            if (b.dataset.e) { editId = r.id; const f = $('#f-item');['sku', 'name', 'min_stock', 'description'].forEach(k => f.elements[k].value = r[k] ?? ''); $('#d-it').textContent = 'Ubah barang'; $('#d-item').showModal(); }
             if (b.dataset.d && confirm(`Hapus "${r.name}"?`)) { try { await api('DELETE', '/items/delete/' + r.id); toast('Barang dihapus.'); loadItems(); } catch (x) { toast(x.message, true); } }
         };
         form('#f-item', async d => {
             const b = { sku: d.sku, name: d.name, min_stock: +d.min_stock, description: d.description || null };
-            editId ? await api('PUT', '/items/update/' + editId, b) : await api('POST', '/items/', { ...b, stock: +d.stock });
+            editId ? await api('PUT', '/items/update/' + editId, b) : await api('POST', '/items/', b);
             $('#d-item').close(); toast('Tersimpan.'); loadItems();
         });
         async function openTrx(id) {
             try {
-                const items = await api('GET', '/items/?limit=100&page=1');
+                const items = await api('GET', `/items/?limit=100&max=100&page=1`);
                 if (!items.length) return toast('Belum ada barang. Tambahkan barang dulu.', true);
                 items.forEach(i => S.names[i.id] = i.name);
                 $('#t-i').innerHTML = items.map(i => `<option value="${i.id}">${esc(i.name)} (stok ${i.stock})</option>`).join('');
                 $('#f-trx').reset(); if (id) $('#t-i').value = id;
+                S.trxKey = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(36).slice(2);   // satu kunci per pengisian form
                 $('#d-trx').showModal();
             } catch (e) { toast(e.message, true); }
         }
         $('#add-trx').onclick = () => openTrx();
         form('#f-trx', async d => {
-            await api('POST', '/transactions/', { item_id: +d.item_id, type: d.type, quantity: +d.quantity, notes: d.notes || null });
+            await api('POST', '/transactions/', { item_id: +d.item_id, type: d.type, quantity: +d.quantity, notes: d.notes || null }, false, { 'Idempotency-Key': S.trxKey });
             $('#d-trx').close(); toast('Transaksi tersimpan.'); go(location.hash.slice(1) || 'items');
         });
 
         /* transaksi */
         async function loadTrx() {
             try {
-                const t = await api('GET', '/transactions/');
-                const need = [...new Set(t.map(x => x.item_id))].filter(i => !S.names[i]);
-                if (need.length) (await api('GET', '/items/?limit=100&page=1')).forEach(i => S.names[i.id] = i.name);
+                const f = S.tf, pg = S.tp || 1;
+                const t = f
+                    ? await api('POST', `/transactions/search/?limit=20&max=20&page=${pg}`, f).catch(e => { if (e.status === 404) return []; throw e; })
+                    : await api('GET', `/transactions/?limit=20&max=20&page=${pg}`);
+                const need = [...new Set(t.filter(x => !x.item_name).map(x => x.item_id))].filter(i => !S.names[i]);
+                if (need.length) (await api('GET', `/items/?limit=100&max=100&page=1`)).forEach(i => S.names[i.id] = i.name);
                 const when = s => new Date(s + (/Z|[+-]\d\d:?\d\d$/.test(s) ? '' : 'Z')).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' });
-                $('#l-trx').innerHTML = [...t].reverse().map(x => `<article class="card top"><div><b>${esc(S.names[x.item_id] ?? '#' + x.item_id)}</b><div class="mut">${when(x.timestamp)}${x.notes ? ' · ' + esc(x.notes) : ''}</div></div>
-      <div style="text-align:right"><span class="tag ${x.type}">${x.type === 'in' ? 'Masuk' : 'Keluar'}</span><div class="num">${x.type === 'in' ? '+' : '−'}${x.quantity}</div></div></article>`).join('') || '<p class="empty">Belum ada transaksi.</p>';
+                $('#l-trx').innerHTML = [...t].sort((a, b) => String(b.timestamp).localeCompare(String(a.timestamp))).map(x => `<article class="card top"><div><b>${esc(x.item_name ?? S.names[x.item_id] ?? '#' + x.item_id)}</b><div class="mut">${when(x.timestamp)}${x.created_by ? ' · ' + esc(x.created_by) : ''}${x.notes ? ' · ' + esc(x.notes) : ''}</div></div>
+      <div style="text-align:right"><span class="tag ${x.type}">${x.type === 'in' ? 'Masuk' : 'Keluar'}</span><div class="num">${x.type === 'in' ? '+' : '−'}${x.quantity}</div></div></article>`).join('') || `<p class="empty">${f ? 'Tidak ada transaksi yang cocok.' : 'Belum ada transaksi.'}</p>`;
+                $('#tpg').hidden = !t.length && pg === 1; $('#t-pn').textContent = 'Hal. ' + pg; $('#t-prev').disabled = pg <= 1; $('#t-next').disabled = t.length < 20;
             } catch (e) { toast(e.message, true); }
         }
+
+        form('#f-tf', async d => {
+            const b = {};
+            for (const [k, v] of Object.entries(d)) if (v.trim()) b[k] = v.trim();
+            S.tf = Object.keys(b).length ? b : null; S.tp = 1; await loadTrx();
+        });
+        $('#tf-x').onclick = () => { $('#f-tf').reset(); S.tf = null; S.tp = 1; loadTrx(); };
+        $('#t-prev').onclick = () => { S.tp--; loadTrx(); }; $('#t-next').onclick = () => { S.tp++; loadTrx(); };
 
         /* admin */
         async function loadAdm() {
             try {
-                const r = await api('POST', '/auth/show-not-verified');
+                const r = await api('GET', '/auth/show?data=unverified&limit=200');
                 $('#adm-empty').textContent = r.length ? '' : 'Tidak ada pendaftar yang menunggu.';
                 $('#l-adm').innerHTML = r.map(u => `<article class="card top" style="align-items:center"><div><b>${esc(u.name)}</b><div class="mut">${esc(u.email)}</div></div><button class="btn s" data-v="${esc(u.email)}">Setujui</button></article>`).join('');
             } catch (e) { toast(e.message, true); }

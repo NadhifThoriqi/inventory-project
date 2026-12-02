@@ -41,12 +41,12 @@ class Auth(SQLModel, table=True):
             ini. Bukan kolom; diisi SQLAlchemy saat dibutuhkan.
     """
 
-    __tablename__: Any = "auth"
+    __tablename__: Any = "auth"  # type: ignore[misc]
 
     id: uuid.UUID = Field(
         default_factory=uuid.uuid4, primary_key=True, index=True, unique=True
     )
-    name: str
+    name: str = Field(max_length=100)
     email: EmailStr = Field(max_length=255, index=True, unique=True, nullable=False)
     hashed_password: str = Field(nullable=False)
     is_verified: bool = Field(default=False)
@@ -58,6 +58,7 @@ class Auth(SQLModel, table=True):
         sa_column_kwargs={"server_default": func.now()},
         nullable=False,
     )
+    token_version: int = Field(default=0, nullable=False, sa_column_kwargs={"server_default": "0"})
 
     transaksi_dilakukan: list["Transaction"] = Relationship(back_populates="auth")
 
@@ -77,7 +78,7 @@ class BlacklistToken(SQLModel, table=True):
         Baris yang token-nya sudah kedaluwarsa aman dihapus secara berkala agar tabel tidak membengkak.
     """
 
-    __tablename__: Any = "blacklist_token"
+    __tablename__: Any = "blacklist_token"  # type: ignore[misc]
 
     token: str = Field(primary_key=True, nullable=False)
     blacklisted_at: datetime = Field(

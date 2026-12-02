@@ -12,9 +12,11 @@ profil, dan halaman error) disajikan langsung oleh FastAPI memakai Jinja2.
 | Autentikasi | Daftar, masuk, keluar, lihat profil, ubah nama/email |
 | Persetujuan akun | Pendaftar baru masuk antrean; **admin** memverifikasinya sebelum bisa masuk |
 | Role | `admin`: kelola barang, verifikasi akun, ubah status akun. `staff`: lihat barang, catat transaksi |
-| Barang (item) | Daftar dengan paginasi, detail, cari, tambah/ubah/hapus (admin) |
+| Barang (item) | Daftar dengan paginasi, detail, cari, tambah/ubah/hapus (admin). Stok awal barang baru selalu 0; stok hanya berubah lewat transaksi |
+| Stok menipis | Barang dengan stok ≤ batas minimum (`min_stock`) ditampilkan lewat `/items/low-stock`, yang paling kekurangan lebih dulu |
 | Transaksi stok | Catat barang masuk/keluar; stok diperbarui otomatis dan tidak boleh negatif |
 | Admin pertama | Dibuat otomatis saat server pertama kali menyala, dari nilai di `.env` |
+| Batas laju | Permintaan dibatasi per IP (balasan 429); angkanya diatur di satu tempat: `backend/core/limiter.py` |
 | Halaman error | Halaman HTML untuk 400–504 (JSON untuk rute API) |
 
 ## Teknologi
@@ -88,8 +90,10 @@ Port server mengikuti `PORT` di `.env` (bawaan **8000**).
 1. Saat server menyala dan tabel pengguna masih kosong, akun admin dibuat dari `YOURNAME`,
    `EMAIL`, dan `PASSWORD` di `.env`. Masuklah dengan email dan password itu.
 2. Staf mendaftar lewat halaman login. Akun mereka belum bisa masuk sampai admin
-   memverifikasinya: lihat antrean di `POST /auth/show-not-verified`, lalu setujui lewat
-   `POST /auth/verify-email` (keduanya bisa dicoba di `/docs`).
+   memverifikasinya: lihat antrean di tab **Persetujuan** (atau `GET /auth/show?data=unverified`), lalu
+   setujui lewat tombol **Setujui** (atau `POST /auth/verify-email`). Swagger `/docs` hanya aktif bila `DEBUG=true`.
+3. Admin bisa mengganti password sendiri lewat `POST /auth/change-password`. Lakukan ini segera, lalu
+   hapus baris `PASSWORD` dari `.env` (nilainya hanya dipakai sekali, saat admin pertama dibuat).
 
 ## Ringkasan endpoint
 
@@ -105,9 +109,11 @@ Semua endpoint berada di bawah `/thorix-api/v1`. Selain daftar dan masuk, endpoi
 | GET | `/auth/me` | Data pengguna yang sedang login | Login |
 | PATCH | `/auth/edit-profile` | Ubah `name` dan/atau `email` | Login |
 | DELETE | `/auth/sign-out` | Keluar | Login |
-| POST | `/auth/show-not-verified` | Daftar akun yang belum diverifikasi | Admin |
+| POST | `/auth/refresh_token` | Minta access token baru memakai refresh token (cookie) | Login |
+| POST | `/auth/change-password` | Ganti password sendiri; semua sesi lain dicabut | Login |
+| GET | `/auth/show?data=unverified&limit=50&page=1` | Daftar akun beserta `status` & `is_verified` (filter: `unverified`, `all`, `aktif`, `resign`, `phk`, `pensiun`) | Admin |
 | POST | `/auth/verify-email` | Verifikasi akun berdasarkan email | Admin |
-| PATCH | `/auth/edit-status` | Ubah status kerja akun lain (`aktif`, `resign`, `phk`, `pensiun`) | Admin |
+| PATCH | `/auth/edit-status` | Ubah status kerja (`aktif`, `resign`, `phk`, `pensiun`) dan/atau `role` akun **lain**; sesi akun itu dicabut. Selalu tersisa minimal satu admin aktif | Admin |
 
 Password minimal 8 karakter dan mengandung huruf besar, huruf kecil, angka, serta simbol.
 
@@ -116,6 +122,7 @@ Password minimal 8 karakter dan mengandung huruf besar, huruf kecil, angka, sert
 | Method | Path | Fungsi | Akses |
 | --- | --- | --- | --- |
 | GET | `/items/?limit=10&page=1` | Daftar barang dengan paginasi (limit 1–100) | Login |
+| GET | `/items/low-stock?limit=10&page=1` | Barang yang stoknya ≤ `min_stock`, paling kekurangan lebih dulu | Login |
 | GET | `/items/detail/{item_id}` | Detail satu barang | Login |
 | POST | `/items/search/` | Cari berdasarkan nama/SKU (body: `{"search": "pulpen"}`) | Login |
 | POST | `/items/` | Tambah barang | Admin |
@@ -126,7 +133,8 @@ Password minimal 8 karakter dan mengandung huruf besar, huruf kecil, angka, sert
 
 | Method | Path | Fungsi | Akses |
 | --- | --- | --- | --- |
-| POST | `/transactions/` | Catat transaksi (`item_id`, `type`: `in`/`out`, `quantity`, `notes`) | Login |
+| POST | `/transactions/` | Catat transaksi (`item_id`, `type`: `in`/`out`, `quantity`, `notes`). Header opsional `Idempotency-Key` mencegah transaksi ganda | Login |
+| POST | `/transactions/search/` | Cari transaksi (`sku`, `name`, `type`, `start_date`, `end_date` = tanggal `YYYY-MM-DD`, inklusif, zona waktu `TIMEZONE`) | Login |
 | GET | `/transactions/?item_id=1` | Daftar transaksi (filter barang opsional) | Login |
 | GET | `/transactions/{transaction_id}` | Detail satu transaksi | Login |
 
@@ -134,10 +142,26 @@ Password minimal 8 karakter dan mengandung huruf besar, huruf kecil, angka, sert
 
 Semua konfigurasi ada di `.env` (contoh lengkap dan penjelasannya di `.env.example`).
 
-Beberapa nilai masih ditulis langsung di `main.py` dan perlu disesuaikan saat deploy:
+Nilai yang perlu disesuaikan saat deploy (semuanya di `.env`):
 
-- `ORIGINS` — daftar alamat frontend yang diizinkan (CORS), memakai `PORT` dari `.env`.
-- `root_path="/thorix"` — harus sama dengan prefix di reverse proxy (Nginx).
+- `ALLOWED_ORIGINS` — alamat frontend yang diizinkan (CORS), dipisah koma. Jangan `*` (cookie login dikirim).
+- `ROOT_PATH` — harus sama dengan prefix di reverse proxy (Nginx); bawaan `/thorix`.
+- `HOST` (bawaan `127.0.0.1`) dan `FORWARDED_ALLOW_IPS` — alamat proxy yang dipercaya untuk `X-Forwarded-For`.
+- `TIMEZONE` — zona waktu untuk filter tanggal transaksi (bawaan `Asia/Jakarta`).
+- `MAX_BODY_BYTES` dan `MAX_PENDING_SIGNUPS` — batas ukuran body dan antrean pendaftaran.
+
+### Migrasi database
+
+`create_all` hanya membuat tabel yang **belum ada**; ia tidak menambah kolom pada tabel lama. Pada database yang sudah
+berjalan, jalankan dulu `migrations/001_hardening_postgresql.sql` (di salinan/staging dahulu), baru deploy versi ini.
+Untuk perubahan skema berikutnya, pakai Alembic.
+
+### Batas laju (rate limit)
+
+Setiap endpoint punya batas permintaan, dan melebihinya dijawab **429** (dengan `Retry-After`). Pengguna yang sudah login dihitung per akun, selain itu per alamat IP. Semua angkanya ada
+di `backend/core/limiter.py` (`LIMIT_LOGIN`, `LIMIT_SIGNUP`, `LIMIT_PROFILE`, `LIMIT_READ`, `LIMIT_WRITE`).
+Pakai dekorator `@limit(LIMIT_...)` pada endpoint baru, dan pastikan fungsinya punya parameter
+`request: Request` (wajib untuk `slowapi`).
 
 ## Frontend
 
@@ -160,6 +184,10 @@ Beberapa nilai masih ditulis langsung di `main.py` dan perlu disesuaikan saat de
 ## Sebelum deploy ke produksi
 
 - Hapus `debug_errors.py` (atau jangan sertakan di server). `main.py` hanya memasang rute `/debug` jika berkasnya ada.
-- Isi `SECRET_KEY` dengan string acak yang panjang, dan set `HTTPS=true` jika memakai HTTPS.
-- Pastikan `DEBUG=false`.
-- Ganti `PASSWORD` admin pertama dengan password yang kuat, dan ubah setelah masuk pertama kali.
+- Isi `SECRET_KEY` dengan string acak yang panjang. Produksi **wajib** `DEBUG=false` dan `HTTPS=true` (server menolak start jika tidak).
+- Di balik Nginx, kirim `X-Forwarded-For` dan `X-Forwarded-Proto`, lalu isi `FORWARDED_ALLOW_IPS` dengan alamat Nginx. Pasang juga header keamanan dengan `always` dan `client_max_body_size` kecil di Nginx.
+- Jalankan `pip-audit` pada dependensi, dan `pytest` sebelum deploy.
+- `GET /thorix-api/ready` memeriksa koneksi database (untuk monitoring); `/health` hanya liveness.
+- Penghitung batas laju disimpan di memori per proses. Untuk beberapa worker, pakai Redis (`Limiter(..., storage_uri="redis://...")` di `backend/core/limiter.py`).
+- Ganti `PASSWORD` admin pertama dengan password yang kuat (maks. 72 byte), ubah lewat `/auth/change-password` setelah masuk pertama kali, lalu hapus dari `.env`.
+- Jejak audit (siapa mengubah barang/akun) tersimpan di tabel `audit_log`.

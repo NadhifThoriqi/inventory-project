@@ -11,6 +11,7 @@ Author:
 from sqlmodel import select
 
 from ..db.utils import save_db
+from ..core.errors import ConflictError
 from ..core.enums import Role
 from ..core.security import get_password_hash
 from ..core.config import settings
@@ -40,6 +41,11 @@ async def check_database_is_empty() -> None:
         
         # Jika first_row bernilai None, berarti tabel kosong
         if first_row is None:
+            if not (settings.name and settings.email and settings.password):
+                raise RuntimeError(
+                    "Tabel pengguna masih kosong: isi YOURNAME, EMAIL, dan PASSWORD di .env "
+                    "agar admin pertama bisa dibuat."
+                )
 
             print(f"{CYAN}INFO{RESET}: \tBelum ada pengguna yang terdaftar.")
             print(f"{KUNING}PROSES{RESET}: \tMembuat akun admin pertama...")
@@ -52,8 +58,12 @@ async def check_database_is_empty() -> None:
                 role= Role.ADMIN,
             )
 
-            await save_db(session, db_user)
-            print(f"{HIJAU}SUKSES{RESET}: \tAkun admin berhasil dibuat.")
+            try:
+                await save_db(session, db_user)
+                print(f"{HIJAU}SUKSES{RESET}: \tAkun admin berhasil dibuat.")
+            except ConflictError:
+                # Worker lain yang start bersamaan sudah membuatnya; itu bukan kesalahan.
+                print(f"{CYAN}INFO{RESET}: \tAdmin pertama sudah dibuat oleh proses lain.")
         else:
             print(f"{CYAN}INFO{RESET}: \tPengguna sudah terdaftar di database.")
             print(f"{KUNING}LEWATI{RESET}: \tPembuatan akun admin tidak diperlukan.")

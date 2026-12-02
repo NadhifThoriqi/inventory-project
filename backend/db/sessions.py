@@ -8,6 +8,7 @@ Author:
     Nadhif Thoriqi
 """
 
+import importlib
 from typing import AsyncGenerator
 
 from sqlmodel import SQLModel
@@ -20,7 +21,7 @@ from ..core.config import settings
 async_engine = create_async_engine(
     settings.database_url,
     echo=settings.debug,      # Menampilkan query SQL jika DEBUG=True
-    future=True,
+    pool_pre_ping=True,       # buang koneksi mati sebelum dipakai
     pool_size=10,
     max_overflow=20
 )
@@ -49,7 +50,7 @@ async def get_session() -> AsyncGenerator[AsyncSession, None]:
     async with async_session_factory() as session:
         yield session
 
-async def create_engine():
+async def create_engine() -> None:
     """
     Membuat semua tabel yang belum ada (SQLModel.metadata.create_all).
 
@@ -57,11 +58,15 @@ async def create_engine():
     baru; tidak mengubah tabel yang sudah ada. Hanya model yang sudah di-import yang ikut dibuat.
     """
 
+    # Mengimpor modul model-lah yang mendaftarkan tabelnya ke SQLModel.metadata.
+    for nama_modul in ("auth", "item", "transaction", "audit"):
+        importlib.import_module(f"backend.models.{nama_modul}")
+
     async with async_engine.begin() as conn:
         # Menjalankan create_all untuk membuat tabel jika belum ada
         await conn.run_sync(SQLModel.metadata.create_all)
 
-async def close_engine():
+async def close_engine() -> None:
     """Menutup semua koneksi di pool database. Dipanggil saat shutdown aplikasi."""
     
     await async_engine.dispose()

@@ -6,11 +6,14 @@ Deskripsi:
     dan penyimpanan objek (save_db).
 """
 
-from typing import Any
+from typing import Any, cast
+from sqlalchemy.exc import IntegrityError
+from ..core.errors import ConflictError
 from sqlmodel.ext.asyncio.session import AsyncSession
+from sqlalchemy.sql import Select
 from sqlmodel.sql.expression import SelectOfScalar
 
-async def show_db(session: AsyncSession, statement: SelectOfScalar[Any], get_limit: int = 10, page: int = 0) -> list[Any]: 
+async def show_db(session: AsyncSession, statement: Select[Any] | SelectOfScalar[Any] | Any, get_limit: int = 10, page: int = 0) -> list[Any]: 
     """
     Menjalankan query SELECT dengan paginasi.
 
@@ -29,10 +32,14 @@ async def show_db(session: AsyncSession, statement: SelectOfScalar[Any], get_lim
 
     get_offset = max(0, (page - 1) * get_limit)
     statement = statement.offset(get_offset).limit(get_limit)
-    result = await session.exec(statement)
+    result = await session.exec(cast(SelectOfScalar[Any], statement))
     return list(result.all())
 
-async def save_db(session: AsyncSession, model_object: Any) -> None:
+async def save_db(
+    session: AsyncSession,
+    model_object: Any,
+    conflict_detail: str = "Data bertentangan dengan data yang sudah ada.",
+) -> None:
     """
     Menyimpan (insert atau update) satu objek, lalu menyegarkannya dari database.
 
@@ -50,6 +57,24 @@ async def save_db(session: AsyncSession, model_object: Any) -> None:
     """
     
     session.add(model_object)
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError as exc:   # unique/NOT NULL/FK dilanggar (termasuk balapan dua request)
+        await session.rollback()
+        raise ConflictError(conflict_detail) from exc
     await session.refresh(model_object)
     return
+
+
+async def flush_db(
+    session: AsyncSession,
+    model_object: Any,
+    conflict_detail: str = "Data bertentangan dengan data yang sudah ada.",
+) -> None:
+    """add + flush (id terisi, constraint diperiksa) tanpa commit; pelanggaran -> ConflictError."""
+    session.add(model_object)
+    try:
+        await session.flush()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise ConflictError(conflict_detail) from exc

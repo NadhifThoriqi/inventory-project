@@ -5,48 +5,55 @@ Deskripsi:
     Skema Pydantic untuk transaksi stok: body request dan respons API.
 """
 
-import uuid
-from datetime import datetime
-from pydantic import BaseModel, Field, ConfigDict
+from datetime import date, datetime
+from typing import Annotated, Self
+
+from pydantic import BaseModel, Field, ConfigDict, StringConstraints, model_validator
 from ..core.enums import TypeMutasi
 
+INT4_MAX = 2_147_483_647
+
+
 class TransactionCreate(BaseModel):
-    """
-    Body request pencatatan transaksi stok.
+    """Body request pencatatan transaksi stok."""
 
-    Attributes:
-        item_id (int): ID barang yang dimutasi.
-        type (TypeMutasi): "in" (masuk) atau "out" (keluar).
-        quantity (int): Jumlah barang, harus lebih dari 0.
-        notes (str | None): Catatan tambahan.
-    """
-
-    item_id: int
+    item_id: int = Field(gt=0, le=INT4_MAX)
     type: TypeMutasi
-    quantity: int = Field(gt=0, description="Kuantitas harus lebih dari 0")
-    notes: str | None = None
+    quantity: int = Field(gt=0, le=INT4_MAX, description="Kuantitas harus lebih dari 0")
+    notes: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] | None = None
 
 
-class TransactionRead(BaseModel):
-    """
-    Respons data transaksi.
-
-    Attributes:
-        id (int): ID transaksi.
-        item_id (int): ID barang.
-        user_id (uuid.UUID): ID pengguna yang mencatat.
-        type (TypeMutasi): Jenis mutasi.
-        quantity (int): Jumlah barang.
-        notes (str | None): Catatan tambahan.
-        timestamp (datetime): Waktu transaksi (UTC).
-    """
+class TransactionShow(BaseModel):
+    """Respons data transaksi."""
 
     id: int
     item_id: int
-    user_id: uuid.UUID
+    created_by: str
     type: TypeMutasi
     quantity: int
     notes: str | None = None
     timestamp: datetime
     model_config = ConfigDict(from_attributes=True)
-    
+
+
+class TransactionSearch(BaseModel):
+    """
+    Body request pencarian transaksi.
+
+    start_date / end_date adalah TANGGAL (YYYY-MM-DD), keduanya inklusif, dan
+    ditafsirkan dalam zona waktu aplikasi (settings.timezone).
+    """
+
+    sku: str | None = Field(default=None, max_length=100)
+    type: TypeMutasi | None = None
+    name: str | None = Field(default=None, max_length=255)
+    start_date: date | None = None
+    end_date: date | None = None
+
+    @model_validator(mode="after")
+    def check_criteria(self) -> Self:
+        if not any([self.sku, self.name, self.type, self.start_date, self.end_date]):
+            raise ValueError("Harap isi setidaknya satu kriteria pencarian")
+        if self.start_date and self.end_date and self.start_date > self.end_date:
+            raise ValueError("start_date tidak boleh setelah end_date")
+        return self

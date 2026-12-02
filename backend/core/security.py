@@ -9,18 +9,24 @@ Deskripsi:
     - Validasi pengguna aktif dari token JWT.
 """
 
+import asyncio
 import uuid
 from datetime import datetime, timedelta, timezone
+from collections.abc import Awaitable, Callable, Sequence
+from typing import cast
 
 import bcrypt
 import jwt
-from .config import settings
+from pydantic import ValidationError
 from fastapi import HTTPException, status, Cookie, Header, Depends
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..models.auth import Auth, BlacklistToken
 from ..db.sessions import get_session
-from ..schemas.auth import CookieToken, Logout
+from .enums import Status
+from ..schemas.auth import (CookieToken, Logout,
+                            CookieRefreshToken)
+from .config import settings
 
 ALGORITHM = settings.algorithm  # Algoritma JWT yang digunakan, misal "HS256"
 
@@ -64,11 +70,29 @@ def verify_password(
 
     password_bytes = plain_password.encode("utf-8")
     hashed_bytes = hashed_password.encode("utf-8")
-    return bcrypt.checkpw(password_bytes, hashed_bytes)
+    try:
+        return bcrypt.checkpw(password_bytes, hashed_bytes)
+    except ValueError:  # mis. password > 72 byte (bcrypt 5.x)
+        return False
+
+
+# bcrypt itu CPU-bound (~250 ms). Dijalankan di thread agar event loop tidak macet,
+# dan dibatasi 4 sekaligus supaya banjir login tidak menghabiskan semua thread/CPU.
+_BCRYPT_SLOTS = asyncio.Semaphore(4)
+
+
+async def hash_password_async(password: str) -> str:
+    async with _BCRYPT_SLOTS:
+        return await asyncio.to_thread(get_password_hash, password)
+
+
+async def verify_password_async(plain_password: str, hashed_password: str) -> bool:
+    async with _BCRYPT_SLOTS:
+        return await asyncio.to_thread(verify_password, plain_password, hashed_password)
 
 
 def create_access_token(
-    data: CookieToken, expires_delta: timedelta
+    data: CookieToken | CookieRefreshToken, expires_delta: timedelta
 ) -> bytes:
     """
     Membuat JWT access token.
@@ -83,7 +107,7 @@ def create_access_token(
     Returns:
         str: JWT yang sudah dienkode.
     """
-    to_encode = data.model_dump()  # Mengambil data dari Pydantic model sebagai dict
+    to_encode = data.model_dump(mode="json")  # Mengambil data dari Pydantic model sebagai dict serta mengubah UUID dan enum menjadi string
 
     # Gunakan timezone-aware datetime agar lebih akurat dan aman
     expire = datetime.now(timezone.utc) + expires_delta
@@ -101,85 +125,101 @@ def create_access_token(
 
 
 async def _get_cookie(
-    session: AsyncSession, 
+    session: AsyncSession,
     return_user_object: bool,
-    access_token_inventory: str | None = Cookie(None), 
-    authorization: str | None = Header(None)
-) -> CookieToken | Logout:
+    get_token: str | None = None,
+    authorization: str | None = None
+) -> CookieToken | CookieRefreshToken | Logout:
     """
     Mengambil token JWT dari request lalu memvalidasinya.
 
-    Urutan pencarian: cookie "access_token_inventory" dulu; jika tidak ada,
-    header "Authorization: Bearer <token>".
-
-    Args:
-        session (AsyncSession): Sesi database, dipakai untuk mengecek blacklist.
-        access_token_inventory (str | None): Nilai cookie login.
-        authorization (str | None): Isi header Authorization.
-        return_user_object (bool | None): True = token di-decode dan dikembalikan sebagai
-            CookieToken. False = token diverifikasi lalu dibungkus Logout (dipakai oleh logout).
-
-    Returns:
-        CookieToken | Logout: Isi token yang valid, atau token mentah.
+    Urutan: cookie dulu, lalu header "Authorization: Bearer <token>".
+    Tanda tangan & masa berlaku diperiksa LEBIH DULU (murah, tanpa database); baru setelah
+    lolos, blacklist dicek. Token sembarang tidak lagi memicu query database.
 
     Raises:
-        HTTPException: 401 jika token tidak ada, sudah di-blacklist, kedaluwarsa, atau rusak.
+        HTTPException: 401 jika token tidak ada, rusak, kedaluwarsa, atau di-blacklist.
     """
-    
-    token = access_token_inventory or (authorization.split(" ")[1] 
+
+    token = get_token or (
+        authorization.split(" ", 1)[1]
         if authorization and authorization.startswith("Bearer ")
         else None
     )
-
     if not token:
         raise HTTPException(status_code=401, detail="Log in dulu yuk")
-    
+
+    try:
+        payload = jwt.decode(jwt=token, key=settings.secret_key, algorithms=[ALGORITHM])
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(status_code=401, detail="Token sudah kadaluwarsa, silakan login ulang")
+    except jwt.PyJWTError:
+        raise HTTPException(status_code=401, detail="Token rusak atau tidak valid")
+
     if await session.get(BlacklistToken, token) is not None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Token sudah tidak berlaku (sudah logout)",
         )
+
     try:
-        payload = jwt.decode(jwt=token, key=settings.secret_key, algorithms=[ALGORITHM])
-        return CookieToken(**payload) if return_user_object else Logout(token=token)
+        payload["sub"] = uuid.UUID(payload["sub"])
+        if not return_user_object:
+            return Logout(token=token)
+        if payload.get("type") == "access":
+            return CookieToken(**payload)
+        return CookieRefreshToken(**payload)
+    except (KeyError, ValueError, TypeError, ValidationError):
+        raise HTTPException(status_code=401, detail="Token rusak atau tidak valid")
 
 
-    except jwt.ExpiredSignatureError:
-        raise HTTPException(
-            status_code=401,
-            detail="Token sudah kadaluwarsa, silakan login ulang"
+def get_refresh_user(
+    return_user_object: bool | None = True
+) -> Callable[..., Awaitable[CookieRefreshToken | Logout]]:
+    """Pabrik dependency: membaca & memvalidasi refresh token (cookie `refresh_token_inventory` atau header)."""
+    async def dependency(
+        session: AsyncSession = Depends(get_session), 
+        refresh_token_inventory: str | None = Cookie(None), 
+        refresh_authorization: str | None = Header(None)
+    ) -> CookieRefreshToken | Logout:
+        return_object = True if return_user_object is None else return_user_object
+
+        payload = await _get_cookie(session, return_object, refresh_token_inventory, refresh_authorization)
+        if isinstance(payload, CookieRefreshToken) and payload.type != "refresh":
+            raise HTTPException(
+                status_code=401, detail="Tipe token tidak valid untuk login"
         )
+        elif isinstance(payload, Logout):
+            return payload
+        return payload
     
-    except (jwt.InvalidTokenError, jwt.PyJWTError):
-        raise HTTPException(
-            status_code=401,
-            detail="Token rusak atau tidak valid"
-        )
+    return dependency
 
 
-def get_current_user(return_user_object: bool | None = True):
+def get_access_user(
+    allowed_roles: Sequence[str] | None = None
+) -> Callable[..., Awaitable[Auth]]:
     """
     Membuat dependency FastAPI untuk mengambil pengguna yang sedang login.
 
     Ini fungsi "pabrik": dipanggil saat mendefinisikan endpoint, dan hasilnya
     (fungsi `dependency`) yang dijalankan FastAPI pada setiap request.
 
-        user  = Depends(get_current_user())                           # objek Auth
-        token = Depends(get_current_user(return_user_object=False))   # token mentah (logout)
+        user  = Depends(get_access_user())                           # semua peran
+        admin = Depends(get_access_user(allowed_roles=[Role.ADMIN]))  # khusus admin
 
     Args:
-        return_user_object (bool | None): True (bawaan) = kembalikan objek Auth dari database.
-            False = kembalikan token mentah tanpa mengambil user, khusus untuk logout.
+        allowed_roles (Sequence[str] | None): Peran yang diizinkan. None = semua peran.
 
     Returns:
-        Callable: Fungsi dependency async yang mengembalikan Auth atau Logout.
+        Callable: Fungsi dependency async yang mengembalikan objek Auth pemilik token.
     """
 
     async def dependency(
         session: AsyncSession = Depends(get_session), 
         access_token_inventory: str | None = Cookie(None), 
         authorization: str | None = Header(None),
-    ) -> Auth | Logout:
+    ) -> Auth:
         """
         Memvalidasi token pada request ini dan mengembalikan pemiliknya.
 
@@ -188,28 +228,40 @@ def get_current_user(return_user_object: bool | None = True):
                 tipe token bukan "access", atau user tidak ada di database.
         """
 
-        return_object = True if return_user_object is None else return_user_object
+        payload: CookieToken = cast(CookieToken, await _get_cookie(session, True, access_token_inventory, authorization))
+        # Pastikan tipe token adalah untuk login/access, bukan refresh
+        if payload.type != "access":
+            raise HTTPException(status_code=401, detail="Tipe token tidak valid untuk login")
 
-        payload = await _get_cookie(session, return_object, access_token_inventory, authorization)
-        # Pastikan tipe token adalah untuk login/access, bukan reset_password
+        user = await session.get(Auth, payload.sub)
+        if not user or user.role != payload.role:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Token tidak valid atau sesi telah berubah.",
+            )
         
-        try:
-            if isinstance(payload, Logout):
-                return payload
-            
-            if payload.type != "access":
-                raise HTTPException(
-                    status_code=401, detail="Tipe token tidak valid untuk login"
-                )
+        # Versi token berubah saat password diganti / akun dinonaktifkan / peran diubah
+        if user.token_version != payload.ver:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Sesi sudah tidak berlaku, silakan masuk lagi.",
+            )
 
-            token_id: uuid.UUID = uuid.UUID(payload.sub)
-        except (ValueError, TypeError):
-            raise HTTPException(status_code=401, detail="Token tidak valid atau rusak")
+        if user.status != Status.AKTIF:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Akun Anda sudah tidak aktif.",
+            )
 
-        user = await session.get(Auth, token_id)
-        if not user:
-            raise HTTPException(status_code=401, detail="User tidak ditemukan")
-
+        if allowed_roles and user.role not in allowed_roles:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Anda tidak memiliki izin untuk mengakses resource ini.",
+            )
+        
         return user  # Mengembalikan objek Auth
 
     return dependency
+
+# Hash palsu: dipakai untuk menyamakan waktu respons saat email tidak terdaftar
+DUMMY_HASH = get_password_hash("password-palsu-untuk-penyamaan-waktu")

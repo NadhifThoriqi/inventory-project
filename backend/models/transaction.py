@@ -6,11 +6,11 @@ Deskripsi:
 """
 
 import uuid
-from typing import Any, TYPE_CHECKING
+from typing import Any, TYPE_CHECKING, Optional
 from datetime import datetime, timezone
 
 from sqlmodel import SQLModel, Field, Relationship
-from sqlalchemy import func, DateTime
+from sqlalchemy import func, DateTime, CheckConstraint, UniqueConstraint
 
 from ..core.enums import TypeMutasi
 
@@ -35,7 +35,11 @@ class Transaction(SQLModel, table=True):
         item (Item): Relasi ke barang.
     """
 
-    __tablename__: Any = "transaction"
+    __tablename__: Any = "transaction"  # type: ignore[misc]
+    __table_args__: Any = (
+        CheckConstraint("quantity > 0", name="ck_trx_quantity_pos"),
+        UniqueConstraint("user_id", "client_ref", name="uq_trx_user_ref"),
+    )
 
     id: int | None = Field(default=None, primary_key=True)
     item_id: int = Field(foreign_key="item.id", index=True, nullable=False)
@@ -44,6 +48,7 @@ class Transaction(SQLModel, table=True):
     type: TypeMutasi = Field(nullable=False)
     quantity: int
     notes: str | None = None  # Catatan tambahan tentang transaksi
+    client_ref: str | None = Field(default=None, max_length=64)  # Idempotency-Key dari klien
     timestamp: datetime = Field(
         default_factory=lambda: datetime.now(timezone.utc),
         sa_type=DateTime(timezone=True),
@@ -51,5 +56,5 @@ class Transaction(SQLModel, table=True):
         nullable=False,
     )
 
-    auth: "Auth" = Relationship(back_populates="transaksi_dilakukan")
-    item: "Item" = Relationship(back_populates="transaksi_list")
+    auth: Optional["Auth"] = Relationship(back_populates="transaksi_dilakukan")
+    item: Optional["Item"] = Relationship(back_populates="transaksi_list")

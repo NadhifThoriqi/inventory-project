@@ -1,0 +1,6 @@
+{
+  "include": ["main.py", "backend", "frontend", "tests"],
+  "exclude": ["**/__pycache__"],
+  "typeCheckingMode": "strict",
+  "pythonVersion": "3.12"
+}

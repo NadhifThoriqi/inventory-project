@@ -15,6 +15,18 @@ from pydantic import EmailStr, TypeAdapter
 config = Config(".env")
 
 
+def _csv(value: str) -> list[str]:
+    """Ubah 'a,b,c' menjadi ['a', 'b', 'c'] (cast=list[str] bawaan memecah per KARAKTER)."""
+    return [item.strip() for item in value.split(",") if item.strip()]
+
+# Batas minimum panjang SECRET_KEY (karakter) dan daftar algoritma JWT yang diizinkan
+MIN_SECRET_KEY_LENGTH = 32
+ALLOWED_ALGORITHMS = {"HS256", "HS384", "HS512"}
+
+# Nilai contoh dari .env.example yang TIDAK boleh dipakai sungguhan
+PLACEHOLDER_VALUES = {"Ganti-Password-Ini-123!", "ganti-dengan-string-acak-yang-panjang"}
+
+
 class AppConfig:
     """
     Kumpulan pengaturan aplikasi yang dibaca dari .env.
@@ -37,7 +49,7 @@ class AppConfig:
     """
 
 
-    def __init__(self):
+    def __init__(self) -> None:
         """
         Membaca dan memvalidasi semua pengaturan.
 
@@ -57,6 +69,13 @@ class AppConfig:
         self.project_name: str = config("PROJECT_NAME", cast=str, default="FastAPI App")
         self.port: int = config("PORT", cast=int, default=8000)
         self.debug: bool = config("DEBUG", cast=bool, default=False)
+        self.origins: list[str] = config("ALLOWED_ORIGINS", cast=_csv, default="")
+        self.host: str = config("HOST", cast=str, default="127.0.0.1")
+        self.forwarded_allow_ips: str = config("FORWARDED_ALLOW_IPS", cast=str, default="127.0.0.1")
+        self.timezone: str = config("TIMEZONE", cast=str, default="Asia/Jakarta")
+        self.root_path: str = config("ROOT_PATH", cast=str, default="/thorix")
+        self.max_pending_signups: int = config("MAX_PENDING_SIGNUPS", cast=int, default=500)
+        self.max_body_bytes: int = config("MAX_BODY_BYTES", cast=int, default=65536)
 
         # --- Auth / JWT ---
         self.algorithm: str = config("ALGORITHM", cast=str, default="HS256")
@@ -66,16 +85,21 @@ class AppConfig:
         self.remember_token_expire: int = config(
             "REMEMBER_TOKEN_EXPIRE", cast=int, default=30
         )
-        self.cookie_secure: bool = config("COOKIE_SECURE", cast=bool, default=False)
-
+        
         # --- Network / Domain ---
         self.https: bool = config("HTTPS", cast=bool, default=False)
         self.domain: str | None = config("DOMAIN", default=None)
 
         # --- Admin Pertama ---
-        self.name: str = config("YOURNAME", cast=str)
-        self.email: EmailStr = config("EMAIL", cast=TypeAdapter(EmailStr).validate_python)
-        self.password: str = config("PASSWORD", cast=str)
+        # Kredensial admin pertama: hanya dibutuhkan saat tabel pengguna masih kosong (dicek di db/seed.py).
+        # Setelah admin ada, ketiganya boleh dihapus dari .env.
+        self.name: str = config("YOURNAME", cast=str, default="")
+        self.email: str = config(
+            "EMAIL",
+            cast=lambda v: str(TypeAdapter(EmailStr).validate_python(v.strip().lower())) if v.strip() else "",
+            default="",
+        )
+        self.password: str = config("PASSWORD", cast=str, default="")
 
         # 3. Validasi isi (mencegah variabel ada tapi nilainya kosong "")
         self._validate_not_empty()
@@ -83,10 +107,40 @@ class AppConfig:
 
     def _validate_not_empty(self) -> None:
         """Memastikan variabel krusial tidak berupa string kosong."""
+        if not self.debug and not self.https:
+            raise RuntimeError("CRITICAL: 'HTTPS' di .env harus True jika tidak dalam mode debug")
+        
+        if "*" in self.origins:
+            raise RuntimeError("CRITICAL: ALLOWED_ORIGINS tidak boleh '*' karena cookie login dikirim (credentials).")
+
         if not self.secret_key.strip():
             raise RuntimeError("CRITICAL: 'SECRET_KEY' di .env tidak boleh kosong!")
         
         if not self.database_url.strip():
             raise RuntimeError("CRITICAL: 'DATABASE_URL' di .env tidak boleh kosong!")
+
+        # SECRET_KEY: panjang minimal + bukan nilai contoh
+        if len(self.secret_key) < MIN_SECRET_KEY_LENGTH or self.secret_key in PLACEHOLDER_VALUES:
+            raise RuntimeError(
+                f"CRITICAL: 'SECRET_KEY' minimal {MIN_SECRET_KEY_LENGTH} karakter dan bukan nilai contoh. "
+                'Buat dengan: python -c "import secrets; print(secrets.token_urlsafe(64))"'
+            )
+
+        # ALGORITHM: hanya HMAC-SHA (daftar putih)
+        if self.algorithm not in ALLOWED_ALGORITHMS:
+            raise RuntimeError(
+                f"CRITICAL: 'ALGORITHM' harus salah satu dari {sorted(ALLOWED_ALGORITHMS)}, bukan '{self.algorithm}'."
+            )
+
+        # PASSWORD admin pertama: harus kuat dan bukan nilai contoh
+        from ..schemas.auth import validate_password_strength  # impor lokal, hindari impor melingkar
+
+        if self.password:
+            if self.password in PLACEHOLDER_VALUES:
+                raise RuntimeError("CRITICAL: 'PASSWORD' admin masih nilai contoh dari .env.example, ganti dulu!")
+            try:
+                validate_password_strength(self.password)
+            except ValueError as e:
+                raise RuntimeError(f"CRITICAL: 'PASSWORD' admin lemah. {e}") from e
 
 settings = AppConfig()

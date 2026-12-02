@@ -17,7 +17,7 @@
   Variabel opsional:
       action          -> tombol utama: "home" (bawaan), "retry" (muat ulang), "login"
 -#}
-{%- set home_url = "/beranda" -%}
+{%- set home_url = url_for('login_page').path -%}
 <!DOCTYPE html>
 <html lang="id">
 
@@ -34,7 +34,7 @@
     rel="stylesheet">
 
   <!-- CSS khusus halaman error (dipakai bersama semua halaman exceptions/) -->
-  <link rel="stylesheet" href="/thorix/thorix-static/css/exceptions.css">
+  <link rel="stylesheet" href="{{ url_for('static', path='css/exceptions.css').path }}">
 </head>
 
 <body>
